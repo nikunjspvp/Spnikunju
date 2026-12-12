@@ -2051,6 +2051,9 @@ async def html_autocreate(update, context):
 async def flow_router(update, context):
     flow = context.user_data.get("flow")
     m = update.effective_message
+    if (m and m.text and update.effective_chat.type == ChatType.PRIVATE and (not flow or flow["name"] == "create")
+            and URL_ONLY.match(m.text.strip())):
+        return await url_import(update, context, m.text.strip())
     if not flow:
         if m and m.document and is_html_doc(m.document) and update.effective_chat.type == ChatType.PRIVATE:
             return await html_autocreate(update, context)
@@ -3750,6 +3753,271 @@ async def chess_chosen_cb(update, context):
         log.warning("chess backend notify failed")
 
 
+# ───────────────────────────── quiz from URL (/url or just send a link) ─────────────────────────────
+URL_ONLY = re.compile(r"^https?://\S+$")
+URL_ANY = re.compile(r"https?://[^\s<>\"']+")
+_QK = ("question", "q", "ques", "que", "question_text", "questionText", "text", "statement", "title")
+_AK = ("answer", "correct", "correctAnswer", "correct_answer", "correct_option", "correctOption", "ans", "right",
+       "correctIndex", "correct_index", "right_answer", "correctOptionIndex", "answerIndex", "answer_index")
+_EK = ("exp", "explanation", "solution", "sol", "expl", "explain", "rationale", "answer_explanation")
+_LETTER_SETS = [("a", "b", "c", "d", "e"), ("A", "B", "C", "D", "E"), ("option_a", "option_b", "option_c", "option_d", "option_e"),
+                ("opt_a", "opt_b", "opt_c", "opt_d", "opt_e"), ("optionA", "optionB", "optionC", "optionD", "optionE"),
+                ("option1", "option2", "option3", "option4", "option5"), ("opt1", "opt2", "opt3", "opt4", "opt5"),
+                ("op1", "op2", "op3", "op4", "op5"), ("option_1", "option_2", "option_3", "option_4", "option_5")]
+
+
+def _txt(x):
+    if isinstance(x, dict):
+        x = next((x[k] for k in ("text", "option", "label", "value", "name", "title") if k in x), "")
+    return html_text(x) if x is not None else ""
+
+
+def _opts_of(d):
+    for k in ("options", "opts", "choices", "answers", "option_list", "alternatives", "optionsList"):
+        v = d.get(k)
+        if isinstance(v, list) and len(v) >= 2:
+            return [_txt(o) for o in v]
+        if isinstance(v, dict) and len(v) >= 2:
+            return [_txt(o) for o in v.values()]
+    for ks in _LETTER_SETS:
+        vals = [d[k] for k in ks if k in d and d[k] not in (None, "")]
+        if len(vals) >= 2:
+            return [_txt(v) for v in vals]
+    return None
+
+
+def _norm_item(d):
+    if not isinstance(d, dict):
+        return None
+    opts = _opts_of(d)
+    q = next((d[k] for k in _QK if isinstance(d.get(k), (str, int)) and str(d.get(k)).strip()), None)
+    if not opts or q is None:
+        return None
+    akey = next((k for k in _AK if k in d and d[k] is not None and d[k] != ""), None)
+    exp = next((d[k] for k in _EK if d.get(k)), "")
+    return {"q": _NUM_PREFIX.sub("", html_text(q), count=1), "opts": opts, "a": d.get(akey) if akey else None,
+            "akey": akey or "", "exp": short_exp(exp if isinstance(exp, str) else _txt(exp))}
+
+
+def _items_to_qs(items):
+    nums = [int(i["a"]) for i in items if isinstance(i["a"], (int, float)) and not isinstance(i["a"], bool)
+            or (isinstance(i["a"], str) and i["a"].strip().isdigit())]
+    zero_based = any("index" in i["akey"].lower() for i in items) or 0 in nums
+    out = []
+    for i in items:
+        a, opts, idx = i["a"], i["opts"], None
+        if isinstance(a, bool):
+            idx = None
+        elif isinstance(a, (int, float)) or (isinstance(a, str) and a.strip().isdigit()):
+            idx = int(a) - (0 if zero_based else 1)
+        elif isinstance(a, str):
+            s = a.strip()
+            if re.fullmatch(r"\(?[A-Ja-j]\)?", s):
+                idx = ord(s.strip("()").upper()) - 65
+            else:
+                idx = next((k for k, o in enumerate(opts) if o.strip() == html_text(s).strip()), None)
+        if idx is None:
+            continue
+        nq = norm_q({"q": i["q"], "options": opts, "answer": idx, "exp": i["exp"]})
+        if nq:
+            out.append(nq)
+    return out
+
+
+def _find_lists(o, out, depth=0):
+    if depth > 8:
+        return
+    if isinstance(o, list):
+        if len(o) >= 2 and all(isinstance(x, dict) for x in o[:5]):
+            out.append(o)
+        for x in o[:50]:
+            _find_lists(x, out, depth + 1)
+    elif isinstance(o, dict):
+        for v in o.values():
+            _find_lists(v, out, depth + 1)
+
+
+def json_to_qs(obj):
+    lists = []
+    _find_lists(obj, lists)
+    best = []
+    for lst in lists:
+        items = [x for x in (_norm_item(d) for d in lst) if x]
+        if len(items) >= max(2, int(len(lst) * 0.6)):
+            qs = _items_to_qs(items)
+            if len(qs) > len(best):
+                best = qs
+    return best
+
+
+def scan_html_json(text):
+    """Find question lists inside <script> blobs (JSON, JSON.parse('...'), or JS assignments)."""
+    dec = json.JSONDecoder()
+    for m in re.finditer(r"<script[^>]*>(.*?)</script>", text, re.S | re.I):
+        body = m.group(1).strip()
+        if len(body) < 40:
+            continue
+        cands = []
+        try:
+            cands.append(json.loads(body))
+        except ValueError:
+            pass
+        for jm in re.finditer(r"JSON\.parse\(\s*(['\"`])(.*?)(?<!\\)\1\s*\)", body, re.S):
+            raw = jm.group(2)
+            for attempt in (raw, None):
+                try:
+                    cands.append(json.loads(raw if attempt is not None else
+                                            bytes(raw, "utf-8").decode("unicode_escape").encode("latin-1").decode("utf-8")))
+                    break
+                except Exception:
+                    continue
+        for n, mm in enumerate(re.finditer(r"[=:]\s*(?=[\[{])", body)):
+            if n > 400:
+                break
+            try:
+                obj, _ = dec.raw_decode(body, mm.end())
+            except ValueError:
+                continue
+            if isinstance(obj, (list, dict)) and len(json.dumps(obj, ensure_ascii=False)) > 200:
+                cands.append(obj)
+        for c in cands:
+            qs = json_to_qs(c)
+            if qs:
+                return qs
+    return []
+
+
+async def url_is_safe(url):
+    import ipaddress
+    from urllib.parse import urlparse
+    host = urlparse(url).hostname
+    if not host or urlparse(url).scheme not in ("http", "https"):
+        return False
+    try:
+        infos = await asyncio.get_running_loop().getaddrinfo(host, None)
+        for i in infos:
+            ip = ipaddress.ip_address(i[4][0])
+            if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
+                return False
+    except Exception:
+        return False
+    return True
+
+
+async def http_get(url, max_mb=8):
+    from urllib.parse import urljoin
+    async with httpx.AsyncClient(timeout=60, follow_redirects=False, headers={"User-Agent": "Mozilla/5.0 (QuizBot)"}) as c:
+        for _ in range(5):
+            if not await url_is_safe(url):
+                raise RuntimeError("Ye link allowed nahi hai (private/invalid address).")
+            r = await c.get(url)
+            if r.status_code in (301, 302, 303, 307, 308) and r.headers.get("location"):
+                url = urljoin(url, r.headers["location"])
+                continue
+            break
+    if r.status_code != 200:
+        raise RuntimeError(f"Link khul nahi raha (HTTP {r.status_code}).")
+    if len(r.content) > max_mb * 1024 * 1024:
+        raise RuntimeError("Page bahut bada hai.")
+    return r
+
+
+async def probe_apis(url, text):
+    from urllib.parse import urljoin, urlparse
+    u = urlparse(url)
+    origin = f"{u.scheme}://{u.netloc}"
+    qid = u.path.rstrip("/").split("/")[-1]
+    cands = []
+    for m in re.finditer(r"fetch\(\s*([`'\"])(.+?)\1", text):
+        p = m.group(2)
+        if "${" in p:
+            p = re.sub(r"\$\{[^}]*\}", qid, p)
+        cands.append(urljoin(url, p))
+    for m in re.finditer(r"""["'`](/(?:api|quiz|data|get)[^"'`\s]*)["'`]""", text):
+        cands.append(urljoin(url, re.sub(r"\$\{[^}]*\}", qid, m.group(1))))
+    cands += [f"{origin}/api/quiz/{qid}", f"{origin}/api/play/{qid}", f"{origin}/api/quizzes/{qid}", f"{origin}/api/get_quiz/{qid}",
+              f"{origin}/quiz/{qid}.json", f"{origin}/api/quiz?id={qid}", f"{origin}/api/data/{qid}"]
+    seen = []
+    for c in cands:
+        if c not in seen and urlparse(c).netloc == u.netloc and c != url:
+            seen.append(c)
+    for c in seen[:10]:
+        try:
+            r = await http_get(c)
+            qs = json_to_qs(r.json())
+        except Exception:
+            continue
+        if qs:
+            return qs
+    return []
+
+
+async def gemini_extract_qs(uid, parts):
+    prompt = ("Extract every multiple-choice question that is literally present in the given content. Return ONLY JSON: "
+              '[{"q":str,"options":[str],"answer":int (0-based index of the correct option),"exp":str}]. '
+              "Keep the original language. Do not invent questions or answers; if the correct answer is not shown, "
+              "skip that question. If there are no questions, return []. Plain text only, no LaTeX.")
+    out = parse_json(await gemini(uid, parts=parts + [{"text": prompt}], json_mode=True, timeout=300, max_tokens=60000))
+    if isinstance(out, dict):
+        out = next((v for v in out.values() if isinstance(v, list)), [])
+    return [q for q in (norm_q(d) for d in out if isinstance(d, dict)) if q]
+
+
+async def qs_from_url(uid, url):
+    """Returns (title, questions, source) where source tells how they were found."""
+    r = await http_get(url)
+    ctype = r.headers.get("content-type", "").lower()
+    if "pdf" in ctype:
+        qs = await gemini_extract_qs(uid, [{"inline_data": {"mime_type": "application/pdf", "data": base64.b64encode(r.content).decode()}}])
+        return "PDF Quiz", qs, "ai"
+    if "json" in ctype:
+        qs = json_to_qs(r.json())
+        return "Quiz", qs, "json"
+    text = r.text
+    m = re.search(r"<title[^>]*>(.*?)</title>", text, re.S | re.I)
+    title = trunc(html_text(m.group(1)), 100) if m else "Web Quiz"
+    t2, qs = html_to_qs(text)
+    if qs:
+        return t2 or title, qs, "html"
+    qs = scan_html_json(text)
+    if qs:
+        return title, qs, "script"
+    qs = await probe_apis(url, text)
+    if qs:
+        return title, qs, "api"
+    clean = re.sub(r"<style.*?</style>|<svg.*?</svg>", "", text, flags=re.S | re.I)
+    qs = await gemini_extract_qs(uid, [{"text": "PAGE SOURCE:\n" + clean[:300000]}])
+    return title, qs, "ai"
+
+
+async def url_import(update, context, url):
+    m, uid = update.effective_message, update.effective_user.id
+    wait = await m.reply_text("🔗 Link se quiz nikal raha hoon…")
+    try:
+        title, qs, src = await qs_from_url(uid, url.rstrip(").,"))
+    except Exception as e:
+        log.warning("url import failed: %r", e)
+        return await wait.edit_text("❌ " + esc(trunc(e, 300)))
+    if not qs:
+        return await wait.edit_text("❌ Is link me quiz questions nahi mile.\n<i>Page ko JS se load hone wale questions ki wajah se dikhna band ho sakta hai — "
+                                    "uska HTML file download karke bot ko bhej dein.</i>")
+    quiz = await save_quiz(uid, title, qs[:500], 30)
+    how = {"html": "HTML", "script": "page data", "api": "page API", "json": "JSON", "ai": "AI"}.get(src, src)
+    await wait.edit_text(f"✅ <b>{len(qs[:500])} questions import hue ({how}) — Quiz ban gayi!</b>\n\n" + quiz_card(quiz),
+                         reply_markup=card_kb(quiz["_id"], context.bot.username))
+
+
+@cmd("url", "fromurl", "urlquiz")
+async def url_cmd(update, context):
+    m = update.effective_message
+    blob = " ".join(context.args or []) + " " + ((m.reply_to_message.text or m.reply_to_message.caption or "") if m.reply_to_message else "")
+    mt = URL_ANY.search(blob)
+    if not mt:
+        return await say(update, "🔗 <b>Link → Quiz</b>\n<blockquote>/url &lt;quiz ya test ka link&gt;</blockquote>\n"
+                                 "Private chat me sirf link bhejne se bhi quiz ban jayegi.")
+    await url_import(update, context, mt.group(0))
+
+
 # ───────────────────────────── not-ported stubs ─────────────────────────────
 async def not_ported(update, context):
     name = (update.effective_message.text or "/").split()[0].split("@")[0]
@@ -4042,7 +4310,7 @@ USER_CMDS = [("start", "Home menu"), ("create", "Naya quiz banayein"), ("myquizz
              ("edit", "Quiz edit"), ("take", "DM me quiz khelein"), ("post", "Quiz card"), ("leaderboard", "Leaderboard"),
              ("aiquiz", "AI quiz"), ("aitxt", "AI txt quiz"), ("solve", "Question solve"), ("search", "Web search"),
              ("summary", "Topic summary"), ("mistakes", "Galtiyan revise"), ("weakness", "Weakness analysis"),
-             ("html", "HTML quiz export"), ("pdf", "Quiz ka PDF"), ("ppt", "Quiz ka PPT"), ("aiverify", "AI answer check"), ("yt2notes", "YouTube se notes"), ("testseries", "Mock test booklet"), ("book", "Study book PDF"),
+             ("html", "HTML quiz export"), ("pdf", "Quiz ka PDF"), ("ppt", "Quiz ka PPT"), ("aiverify", "AI answer check"), ("yt2notes", "YouTube se notes"), ("url", "Link se quiz"), ("testseries", "Mock test booklet"), ("book", "Study book PDF"),
              ("stickynotes", "Sticky notes"), ("hw", "Handwritten notes"), ("nlmmap", "Mind map"), ("help", "Help"), ("cancel", "Cancel")]
 GROUP_CMDS = [("start", "Quiz start (/start id)"), ("pause", "Quiz pause"), ("resume", "Quiz resume"), ("fast", "Timer kam"),
               ("slow", "Timer zyada"), ("midresult", "Mid results on/off"), ("schedule", "Quiz schedule"),
