@@ -534,10 +534,10 @@ async def start_quiz(context, chat_id, quiz, starter, **cfg):
     s = build_session(quiz, chat_id, starter, **cfg)
     s["mid"] = bool((await settings.get(f"chat:{chat_id}") or {}).get("mid"))
     SESSIONS[chat_id] = s
-    extra = "\n📝 <b>Exam mode</b>: plain polls, score end me." if s["exam"] else ""
+    extra = "\n📝 Exam mode: plain polls, score end me" if s["exam"] else ""
     await context.bot.send_message(
-        chat_id, f"🎯 <b>{esc(quiz['title'])}</b>\n📊 {len(s['qs'])} questions • ⏱ {s['timer']}s • "
-                 f"➖ {fmt(s['neg'])}{extra}\n\n<i>5 second me start…</i>")
+        chat_id, f"🎯 <b>{esc(quiz['title'])}</b>\n<blockquote>📊 {len(s['qs'])} questions\n⏱ {s['timer']}s per question\n"
+                 f"➖ Negative: {fmt(s['neg'])}{extra}</blockquote>\n⏳ <i>5 second me start…</i>")
     schedule_next(context, chat_id, 5)
     return True
 
@@ -564,7 +564,8 @@ def render_ranking(s, limit=30):
     medals = ["🥇", "🥈", "🥉"]
     ranking = sorted(s["scores"].items(), key=lambda kv: (-kv[1]["score"], -kv[1]["right"]))
     return [f"{medals[r] if r < 3 else str(r + 1) + '.'} {esc(trunc(d['name'], 25))} — <b>{fmt(d['score'])}</b> "
-            f"(✅{d['right']} ❌{d['wrong']})" for r, (_, d) in enumerate(ranking[:limit])]
+            f"(✅{d['right']} ❌{d['wrong']} • {round(100 * d['right'] / max(1, d['right'] + d['wrong']))}%)"
+            for r, (_, d) in enumerate(ranking[:limit])]
 
 
 async def abort_session(context, chat_id, why=""):
@@ -625,7 +626,7 @@ async def finish_quiz(context, chat_id, stopped=False):
         POLL_INDEX.pop(pid, None)
     title, qid = s["quiz"]["title"], s["quiz"]["_id"]
     head = f"{'⏹ Stopped' if stopped else '🏁 Quiz finished'}: <b>{esc(title)}</b>\n📊 Questions: {len(s['qs'])}"
-    markup = None
+    rows = []
     if not s["scores"]:
         text = head + "\n\nKisi ne participate nahi kiya."
     else:
@@ -649,7 +650,10 @@ async def finish_quiz(context, chat_id, stopped=False):
             await reviews.put(token, {"title": title, "ts": now(),
                                       "qs": [{k: q.get(k, "") for k in ("q", "options", "answer", "exp")} for q in s["qs"]],
                                       "wrong": {str(u): [[i, c] for i, c in w] for u, w in s["wrong"].items()}})
-            markup = Kb([[Btn("📝 Meri galtiyan dekhein", callback_data=f"wrong_review:{token}")]])
+            rows.append([Btn("📝 Meri galtiyan dekhein", callback_data=f"wrong_review:{token}")])
+    if s["scores"] and qid != "mistakes":
+        rows.append([Btn("🔁 Dobara khelein", callback_data=f"play:{qid}" if s["private"] else f"gq_mode:{chat_id}:{qid}:normal")])
+    markup = Kb(rows) if rows else None
     parts = chunks(text)
     for n, part in enumerate(parts):
         await context.bot.send_message(chat_id, part, reply_markup=markup if n == len(parts) - 1 else None)
@@ -681,8 +685,11 @@ async def poll_answer_cb(update, context):
 
 
 # ───────────────────────────── /start, help, menu ─────────────────────────────
-HOME_KB = Kb([[Btn("📚 My Quizzes", callback_data="sm:myquizzes"), Btn("📝 Create", callback_data="sm:create")],
-              [Btn("🤖 AI Quiz", callback_data="sm:ai"), Btn("❓ Help", callback_data="sm:help")]])
+def home_kb(bu):
+    return Kb([[Btn("📚 My Quizzes", callback_data="sm:myquizzes"), Btn("📝 Create", callback_data="sm:create")],
+               [Btn("🤖 AI Quiz", callback_data="sm:ai"), Btn("🎬 YouTube Notes", callback_data="sm:yt")],
+               [Btn("➕ Add to Group", url=f"https://t.me/{bu}?startgroup=true")],
+               [Btn("❓ Help", callback_data="sm:help")]])
 
 
 async def begin_private(update, context, quiz, timer=None):
@@ -714,8 +721,9 @@ async def start_cmd(update, context):
             return await say(update, quiz_card(quiz) + "\n\nQuiz kaise shuru karein?", reply_markup=Kb([[
                 Btn("▶️ Start Quiz", callback_data=f"gq_mode:{chat.id}:{quiz['_id']}:normal"),
                 Btn("⚙️ Custom Settings", callback_data=f"gq_mode:{chat.id}:{quiz['_id']}:custom")]]))
-    await say(update, f"👋 Namaste <b>{esc(u.first_name)}</b>!\n\nMain ek Quiz Bot hoon — quiz banayein, group me "
-                      f"khelein, AI se quiz generate karein.\n/help dekhein.", reply_markup=HOME_KB)
+    await say(update, f"👋 <b>Namaste {esc(u.first_name)}!</b>\n\n<blockquote>🎯 Quiz banayein aur group me khelein\n"
+                      f"🤖 AI se quiz generate karein\n📄 PDF • 📊 PPT • 🌐 HTML export\n🎬 YouTube se notes</blockquote>\n"
+                      f"Shuru karne ke liye neeche se chunein ya /help dekhein.", reply_markup=home_kb(context.bot.username))
 
 
 @cb(r"^play:")
@@ -740,14 +748,14 @@ async def take_cmd(update, context):
 HELP = {
     "en": ["<b>📚 Quiz basics</b>\n<blockquote>/create — build a quiz (text, forwarded quiz polls or .txt)\n/done — finish creating\n"
            "/myquizzes, /manage — your quizzes\n/edit [id] — edit title, timer, negative marks, questions\n/post id — share card\n"
-           "/take id — play in DM\n/leaderboard id\n/html id — offline HTML quiz\n/pdf id — quiz as PDF\n/cancel</blockquote>",
+           "/take id — play in DM\n/leaderboard id\n/html id — offline HTML quiz\n/pdf id — quiz as PDF\n/ppt id — quiz as PowerPoint\n/aiverify id — AI answer check\n/cancel</blockquote>",
            "<b>👥 Group</b>\n<blockquote>/start id (in group) — start quiz\n/pause /resume /finish\n/fast [n] /slow [n] — timer\n"
            "/midresult on|off\n/schedule id HH:MM (IST)\n/listschedule /rmschedule id\n/set_promo text</blockquote>",
            "<b>🤖 AI &amp; study</b>\n<blockquote>/setaikey KEY (private)\n/aiquiz [topic]\n/aitxt [topic]\n/solve\n/extq\n/search\n"
            "/summary\n/headlines\n/modelpaper exam\n/yt2notes link — YouTube notes\n/mistakes\n/weakness\n/poll (reply to a quiz poll)</blockquote>"],
     "hi": ["<b>📚 Basics</b>\n<blockquote>/create — quiz banayein (text, forward quiz poll ya .txt)\n/done — creation khatam\n"
            "/myquizzes, /manage — aapki quizzes\n/edit [id] — title, timer, negative marks, questions edit\n/post id — card share\n"
-           "/take id — DM me khelein\n/leaderboard id\n/html id — offline HTML quiz\n/pdf id — quiz ka PDF\n/cancel</blockquote>",
+           "/take id — DM me khelein\n/leaderboard id\n/html id — offline HTML quiz\n/pdf id — quiz ka PDF\n/ppt id — quiz ka PowerPoint\n/aiverify id — AI se answers check\n/cancel</blockquote>",
            "<b>👥 Group</b>\n<blockquote>Group me <code>/start id</code> — quiz shuru\n/pause /resume /finish\n/fast [n] /slow [n]\n"
            "/midresult on|off\n/schedule id HH:MM (IST)\n/listschedule /rmschedule id\n/set_promo text</blockquote>",
            "<b>🤖 AI aur study</b>\n<blockquote>/setaikey KEY (private)\n/aiquiz [topic]\n/aitxt [topic]\n/solve\n/extq\n/search\n"
@@ -790,6 +798,8 @@ async def start_menu_cb(update, context):
         await create_cmd(update, context)
     elif act == "ai":
         await aiquiz_cmd(update, context)
+    elif act == "yt":
+        await q.message.reply_text("🎬 <b>YouTube → Notes</b>\n<blockquote>/yt2notes &lt;youtube link&gt; [hindi|english]</blockquote>")
     elif act == "help":
         t, kb = help_view("hi", 0)
         await q.message.reply_text(t, reply_markup=kb)
@@ -884,6 +894,7 @@ def edit_kb(qid):
     return Kb([[Btn("✏️ Title", callback_data=f"edit_quiz:title:{qid}"), Btn("⏱ Timer", callback_data=f"edit_quiz:timer:{qid}")],
                [Btn("➖ Negative", callback_data=f"edit_quiz:neg:{qid}"), Btn("🗑 Delete Q", callback_data=f"edit_quiz:delq:{qid}")],
                [Btn("➕ Add questions", callback_data=f"edit_quiz:addq:{qid}"), Btn("👁 Preview", callback_data=f"edit_quiz:view:{qid}")],
+               [Btn("🧠 AI Verify", callback_data=f"edit_quiz:verify:{qid}")],
                [Btn("✖️ Close", callback_data=f"edit_quiz:close:{qid}")]])
 
 
@@ -932,6 +943,8 @@ async def edit_cb(update, context):
         lines = [f"<b>{i}.</b> {esc(trunc(x['q'], 90))}" for i, x in enumerate(quiz["questions"][:40], 1)]
         more = f"\n… +{len(quiz['questions']) - 40} aur" if len(quiz["questions"]) > 40 else ""
         await q.message.reply_text(f"👁 <b>{esc(quiz['title'])}</b>\n\n" + "\n".join(lines) + more)
+    elif act == "verify":
+        await run_verify(context, q.from_user.id, q.message.chat.id, quiz)
     elif act == "close":
         try:
             await q.message.delete()
@@ -996,7 +1009,7 @@ async def render_quiz_list(uid, page, prefix, item_cb, heading):
         return "📭 Aapne abhi koi quiz nahi banayi. /create", None
     pages = (len(mine) + PAGE - 1) // PAGE
     page = max(0, min(page, pages - 1))
-    rows = [[Btn(f"{trunc(x['title'], 32)} • {len(x['questions'])}Q", callback_data=f"{item_cb}{x['_id']}")]
+    rows = [[Btn(f"📝 {trunc(x['title'], 30)} · {len(x['questions'])}Q · {x.get('timer', 30)}s", callback_data=f"{item_cb}{x['_id']}")]
             for x in mine[page * PAGE:(page + 1) * PAGE]]
     return f"📚 <b>{heading}</b> ({len(mine)})", Kb(rows + (pager(prefix, page, pages) if pages > 1 else []))
 
@@ -1078,7 +1091,8 @@ async def export_quiz_cb(update, context):
     await q.answer()
     await q.message.reply_text("📤 Export format chunein:", reply_markup=Kb([[
         Btn("📄 TXT", callback_data=f"exp:txt:{quiz['_id']}"), Btn("🌐 HTML", callback_data=f"exp:html:{quiz['_id']}")],
-        [Btn("📕 PDF + answers", callback_data=f"pdf:ans:{quiz['_id']}"), Btn("📝 PDF paper", callback_data=f"pdf:paper:{quiz['_id']}")]]))
+        [Btn("📕 PDF + answers", callback_data=f"pdf:ans:{quiz['_id']}"), Btn("📝 PDF paper", callback_data=f"pdf:paper:{quiz['_id']}")],
+        [Btn("📊 PPT", callback_data=f"ppt:ans:{quiz['_id']}")]]))
 
 
 HTML_TMPL = r"""<!doctype html><html lang="hi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -1854,7 +1868,7 @@ def md_inline(s):
     return re.sub(r"\[([^\]]+)\]\((https?://[^)\s]+)\)", r'<a href="\2" target="_blank" rel="noopener">\1</a>', s)
 
 
-def md_to_html(md):
+def md_to_html(md, toc=None):
     """Small, safe Markdown -> HTML (everything is escaped first)."""
     out, lst, lines, i = [], None, md.replace("\r", "").split("\n"), 0
 
@@ -1891,7 +1905,16 @@ def md_to_html(md):
         m = re.match(r"^(#{1,4})\s+(.*)", ln)
         if m:
             close()
-            out.append(f"<h{len(m.group(1))}>{md_inline(m.group(2))}</h{len(m.group(1))}>")
+            lv, htxt, attrs = len(m.group(1)), m.group(2), ""
+            if re.search(r"tl;?dr", htxt, re.I):
+                attrs = ' class="tldr"'
+            elif re.search(r"key takeaways|मुख्य बातें|निष्कर्ष", htxt, re.I):
+                attrs = ' class="key"'
+            if lv == 2 and toc is not None:
+                hid = f"s{len(toc)}"
+                toc.append((hid, re.sub(r"[*_`]", "", htxt)))
+                attrs += f' id="{hid}"'
+            out.append(f"<h{lv}{attrs}>{md_inline(htxt)}</h{lv}>")
         elif re.match(r"^\s*[-*•]\s+", ln):
             if lst != "ul":
                 close()
@@ -1921,27 +1944,58 @@ def md_to_html(md):
 
 
 NOTES_TMPL = r"""<!doctype html><html lang="hi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>__TITLE__</title><link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Devanagari:wght@400;600;700&display=swap" rel="stylesheet">
-<style>:root{--bg:#f4f6fb;--card:#fff;--ink:#0f172a;--mut:#64748b;--ac:#2563eb;--line:#e2e8f0}
-@media(prefers-color-scheme:dark){:root{--bg:#0b1020;--card:#131a2e;--ink:#e5e7eb;--mut:#94a3b8;--ac:#60a5fa;--line:#26304d}}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.75 'Noto Sans Devanagari',system-ui,sans-serif}
-header{background:linear-gradient(135deg,#2563eb,#7c3aed);color:#fff;padding:36px 20px 40px;text-align:center}
-header h1{margin:0 0 8px;font-size:1.7rem;line-height:1.35}header a{color:#e0e7ff;font-size:.9rem}
-main{max-width:860px;margin:-22px auto 40px;background:var(--card);border-radius:18px;padding:26px 28px;box-shadow:0 6px 28px #0002}
-h1,h2,h3,h4{line-height:1.35}h2{color:var(--ac);border-bottom:2px solid var(--line);padding-bottom:6px;margin-top:1.6em}
-h3{margin-top:1.3em}li{margin:.3em 0}blockquote{margin:1em 0;padding:.6em 1em;border-left:4px solid var(--ac);background:#2563eb14;border-radius:0 10px 10px 0}
-code,pre{background:#64748b22;border-radius:6px;padding:.1em .4em;font-size:.92em}pre{padding:12px;overflow:auto}
-.tw{overflow-x:auto}table{border-collapse:collapse;width:100%;margin:1em 0}th,td{border:1px solid var(--line);padding:8px 10px;text-align:left}th{background:#2563eb22}
-footer{text-align:center;color:var(--mut);font-size:.85rem;padding:0 0 30px}
-@media print{body{background:#fff;color:#000;font-size:12.5pt}header{background:#2563eb!important;-webkit-print-color-adjust:exact;print-color-adjust:exact}main{box-shadow:none;margin:0;padding:10px}}
-</style></head><body><header><h1>__TITLE__</h1><a href="__URL__" target="_blank" rel="noopener">▶ __URL__</a></header>
-<main>__BODY__</main><footer>__BRAND__ • Browser me Print → Save as PDF</footer></body></html>"""
+<title>__TITLE__</title><link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Devanagari:wght@400;600;700&family=Inter:wght@400;600;700&display=swap" rel="stylesheet">
+<style>:root{--bg:#f3f5fb;--card:#fff;--ink:#0f172a;--mut:#64748b;--ac:#2563eb;--ac2:#7c3aed;--line:#e2e8f0;--soft:#eef2ff;--fs:17px}
+:root[data-theme=dark]{--bg:#0b1020;--card:#131a2e;--ink:#e5e7eb;--mut:#94a3b8;--ac:#7aa7ff;--ac2:#a78bfa;--line:#26304d;--soft:#1b2440}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#0b1020;--card:#131a2e;--ink:#e5e7eb;--mut:#94a3b8;--ac:#7aa7ff;--ac2:#a78bfa;--line:#26304d;--soft:#1b2440}}
+*{box-sizing:border-box}html{scroll-behavior:smooth}body{margin:0;background:var(--bg);color:var(--ink);font:var(--fs)/1.8 'Noto Sans Devanagari','Inter',system-ui,sans-serif}
+#bar{position:fixed;top:0;left:0;height:4px;width:0;background:linear-gradient(90deg,var(--ac),var(--ac2));z-index:20}
+header{background:linear-gradient(135deg,#2563eb,#7c3aed);color:#fff;padding:44px 20px 70px;text-align:center}
+header h1{margin:0 auto 12px;max-width:860px;font-size:1.9rem;line-height:1.35}
+.meta{display:inline-block;background:#ffffff26;border-radius:999px;padding:4px 16px;font-size:.85rem;margin:0 4px 8px}
+header a.yt{display:inline-block;margin-top:6px;background:#fff;color:#4338ca;text-decoration:none;font-weight:700;padding:8px 20px;border-radius:999px;font-size:.9rem}
+.tools{position:sticky;top:8px;z-index:10;max-width:860px;margin:-30px auto 14px;display:flex;gap:8px;justify-content:flex-end;padding:0 12px}
+.tools button{border:0;background:var(--card);color:var(--ink);box-shadow:0 2px 10px #0003;border-radius:12px;padding:8px 14px;font-size:.95rem;cursor:pointer}
+main,nav.toc{max-width:860px;margin:0 auto 18px;background:var(--card);border-radius:20px;padding:26px 30px;box-shadow:0 6px 26px #0002}
+nav.toc ol{margin:.6em 0 0;padding-left:1.3em;columns:2;column-gap:28px}nav.toc a{color:var(--ink);text-decoration:none}nav.toc a:hover{color:var(--ac)}
+nav.toc b{color:var(--ac);font-size:1.05em}
+h2{color:var(--ac);margin:1.8em 0 .5em;padding:.15em 0 .25em .7em;border-left:5px solid var(--ac);line-height:1.35}h3{margin:1.4em 0 .3em}
+h2.tldr{margin-top:0}h2.tldr+p,h2.tldr+ul{background:linear-gradient(135deg,#2563eb14,#7c3aed14);border:1px solid var(--line);border-radius:14px;padding:14px 18px}
+h2.key{color:#16a34a;border-color:#16a34a}h2.key+ul{background:#16a34a14;border:1px solid #16a34a55;border-radius:14px;padding:14px 18px 14px 36px}
+li{margin:.35em 0}p{margin:.7em 0}strong{color:var(--ac)}blockquote{margin:1em 0;padding:.6em 1.1em;border-left:4px solid var(--ac2);background:var(--soft);border-radius:0 12px 12px 0}
+code,pre{background:#64748b22;border-radius:6px;padding:.1em .4em;font-size:.9em}pre{padding:12px;overflow:auto}
+.tw{overflow-x:auto}table{border-collapse:collapse;width:100%;margin:1em 0;font-size:.95em}th,td{border:1px solid var(--line);padding:8px 12px;text-align:left}th{background:var(--soft);color:var(--ac)}
+a.ts{background:var(--soft);color:var(--ac);text-decoration:none;border-radius:8px;padding:1px 9px;font-size:.82em;font-weight:700;white-space:nowrap}
+footer{text-align:center;color:var(--mut);font-size:.85rem;padding:6px 0 36px}
+@media(max-width:640px){main,nav.toc{border-radius:0;padding:20px 18px}nav.toc ol{columns:1}header h1{font-size:1.5rem}}
+@media print{body{background:#fff;color:#000;font-size:12pt}#bar,.tools,header a.yt{display:none}header{padding:18px;background:#2563eb!important;-webkit-print-color-adjust:exact;print-color-adjust:exact}main,nav.toc{box-shadow:none;margin:0 0 10px;padding:8px}h2{break-after:avoid}}
+</style></head><body><div id="bar"></div>
+<header><h1>__TITLE__</h1><div>__META__</div><a class="yt" href="__URL__" target="_blank" rel="noopener">▶ Video dekhein</a></header>
+<div class="tools"><button onclick="fz(-1)">A−</button><button onclick="fz(1)">A+</button><button onclick="th()">🌓</button><button onclick="window.print()">🖨 PDF</button></div>
+__TOC__<main>__BODY__</main><footer>__BRAND__</footer>
+<script>const r=document.documentElement;let fs=17;
+function th(){const d=r.dataset.theme==='dark'||(!r.dataset.theme&&matchMedia('(prefers-color-scheme:dark)').matches);r.dataset.theme=d?'light':'dark'}
+function fz(d){fs=Math.max(13,Math.min(26,fs+d));r.style.setProperty('--fs',fs+'px')}
+addEventListener('scroll',()=>{const h=r;document.getElementById('bar').style.width=(h.scrollTop/((h.scrollHeight-h.clientHeight)||1)*100)+'%'});</script>
+</body></html>"""
 
 
 def notes_html(title, md, url):
-    body = re.sub(r"^<h1>.*?</h1>\s*", "", md_to_html(md), count=1, flags=re.S)
-    return (NOTES_TMPL.replace("__TITLE__", esc(title)).replace("__URL__", esc(url))
-            .replace("__BRAND__", esc(PDF_BRAND)).replace("__BODY__", body))
+    toc = []
+    body = re.sub(r"^<h1>.*?</h1>\s*", "", md_to_html(md, toc), count=1, flags=re.S)
+
+    def ts(m):
+        a, b, c = m.group(1), m.group(2), m.group(3)
+        secs = int(a) * 3600 + int(b) * 60 + int(c) if c else int(a) * 60 + int(b)
+        label = f"{a}:{b}:{c}" if c else f"{a}:{b}"
+        return f'<a class="ts" href="{esc(url)}?t={secs}s" target="_blank" rel="noopener">▶ {label}</a>'
+    body = re.sub(r"[\(\[](\d{1,2}):(\d{2})(?::(\d{2}))?[\)\]]", ts, body)
+    words = len(re.sub(r"<[^>]+>", " ", body).split())
+    meta = (f'<span class="meta">⏱ {max(1, round(words / 180))} min read</span><span class="meta">📝 {words} words</span>'
+            f'<span class="meta">🎬 YouTube notes</span>')
+    toc_html = ("<nav class=toc><b>📑 Contents</b><ol>" + "".join(f'<li><a href="#{i}">{esc(t)}</a></li>' for i, t in toc) + "</ol></nav>") if len(toc) > 2 else ""
+    return (NOTES_TMPL.replace("__TITLE__", esc(title)).replace("__URL__", esc(url)).replace("__BRAND__", esc(PDF_BRAND))
+            .replace("__META__", meta).replace("__TOC__", toc_html).replace("__BODY__", body))
 
 
 # ───────────────────────────── /yt2notes ─────────────────────────────
@@ -2048,12 +2102,20 @@ async def yt2notes_size_callback(update, context):
 # ───────────────────────────── /pdf ─────────────────────────────
 PDF_BRAND = os.getenv("PDF_BRAND", "Quiz Bot")
 PDF_MODES = {"ans": "📕 With answers", "paper": "📝 Paper only", "key": "🔑 Paper + answer key"}
+PDF_THEMES = {"navy": (30, 58, 138), "blue": (37, 99, 235), "green": (22, 163, 74), "orange": (234, 88, 12),
+              "purple": (124, 58, 237), "red": (220, 38, 38), "dark": (30, 41, 59)}
+PDF_THEME = os.getenv("PDF_THEME", "navy")
+PDF_LINK = os.getenv("PDF_LINK", "")
 FONT_DIR = os.path.join(DATA_DIR, "fonts")
-_NOTO = "https://github.com/{r}/raw/main/{p}/NotoSansDevanagari-{w}.ttf"
-FONT_SRC = {w: [_NOTO.format(r="notofonts/devanagari", p="fonts/NotoSansDevanagari/hinted/ttf", w=w),
-                _NOTO.format(r="googlefonts/noto-fonts", p="hinted/ttf/NotoSansDevanagari", w=w)] for w in ("Regular", "Bold")}
+_GH = "https://github.com/{r}/raw/main/{p}/{n}-{w}.ttf"
 DEJAVU = ("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf")
 EMOJI_RE = re.compile("[\U0001F000-\U0010FFFF\u2600-\u27BF\u2B00-\u2BFF\uFE00-\uFE0F]")
+PDF_FORMAT = {"ans": "Detailed Solutions", "paper": "Question Paper", "key": "Paper + Answer Key"}
+PDF_BANNER = {"ans": "QUESTIONS & DETAILED SOLUTIONS", "paper": "QUESTION PAPER", "key": "QUESTION PAPER"}
+
+
+def tint(c, k):
+    return tuple(int(255 - (255 - x) * k) for x in c)
 
 
 def _font_ok(path):
@@ -2065,15 +2127,23 @@ def _font_ok(path):
         return False
 
 
-async def _noto(weight):
-    name = f"NotoSansDevanagari-{weight}.ttf"
+def _font_urls(family, weight):
+    if family == "NotoSansDevanagari":
+        return [_GH.format(r="notofonts/devanagari", p="fonts/NotoSansDevanagari/hinted/ttf", n=family, w=weight),
+                _GH.format(r="googlefonts/noto-fonts", p="hinted/ttf/NotoSansDevanagari", n=family, w=weight)]
+    return [_GH.format(r="notofonts/latin-greek-cyrillic", p="fonts/NotoSans/hinted/ttf", n=family, w=weight),
+            _GH.format(r="googlefonts/noto-fonts", p="hinted/ttf/NotoSans", n=family, w=weight)]
+
+
+async def _font(family, weight):
+    """Find a font in ./fonts or data/fonts, else download it once from GitHub."""
+    name = f"{family}-{weight}.ttf"
     for d in (os.path.join(os.path.dirname(os.path.abspath(__file__)), "fonts"), FONT_DIR):
-        p = os.path.join(d, name)
-        if _font_ok(p):
-            return p
+        if _font_ok(os.path.join(d, name)):
+            return os.path.join(d, name)
     os.makedirs(FONT_DIR, exist_ok=True)
     async with httpx.AsyncClient(timeout=60, follow_redirects=True) as c:
-        for url in FONT_SRC[weight]:
+        for url in _font_urls(family, weight):
             try:
                 r = await c.get(url)
                 if r.status_code == 200 and len(r.content) > 40000 and r.content[:4] in (b"\x00\x01\x00\x00", b"OTTO", b"true"):
@@ -2087,484 +2157,53 @@ async def _noto(weight):
 
 
 async def pdf_fonts():
-    """-> (regular, bold, has_devanagari)"""
-    reg = await _noto("Regular")
-    if reg:
-        return reg, (await _noto("Bold")) or reg, True
+    dr, db, lr, lb = await asyncio.gather(_font("NotoSansDevanagari", "Regular"), _font("NotoSansDevanagari", "Bold"),
+                                          _font("NotoSans", "Regular"), _font("NotoSans", "Bold"))
+    if dr:
+        return {"reg": dr, "bold": db or dr, "deva": True, "latin": (lr, lb or lr) if lr else None}
+    if lr:
+        return {"reg": lr, "bold": lb or lr, "deva": False, "latin": None}
     if os.path.exists(DEJAVU[0]):
-        return DEJAVU[0], DEJAVU[1] if os.path.exists(DEJAVU[1]) else DEJAVU[0], False
-    return None, None, False
+        return {"reg": DEJAVU[0], "bold": DEJAVU[1] if os.path.exists(DEJAVU[1]) else DEJAVU[0], "deva": False, "latin": None}
+    return {"reg": None, "bold": None, "deva": False, "latin": None}
 
 
-def build_pdf(quiz, mode, reg, bold):
+def _render_pdf(quiz, mode, fonts, theme, made_with, total, use_latin):
+    """Style-2 'Professional' layout: header, title card, 2-column questions, green answer / blue explanation boxes."""
     from fpdf import FPDF
+    reg, bold = fonts.get("reg"), fonts.get("bold")
     core = reg is None
-    fam = "Helvetica" if core else "QFont"
+    acc = PDF_THEMES.get(theme or PDF_THEME, PDF_THEMES["navy"])
+    ink, mut, exp_bg = (17, 24, 39), (107, 114, 128), tint(acc, 0.07)
+    brand = PDF_BRAND
     shaping = False
+    quiz_n = len(quiz["questions"])
+    col_w, xs, y_max = 89, (12, 109), 279
 
     def T(s):
         s = EMOJI_RE.sub("", str(s))
         return s.encode("latin-1", "replace").decode("latin-1") if core else s
 
+    if core:
+        fam = "Helvetica"
+    else:
+        fam = "QLatin" if (use_latin and fonts.get("latin")) else "QDeva"
+
     class PDF(FPDF):
-        def footer(self):
-            self.set_y(-12)
-            self.set_font(fam, "", 8)
-            self.set_text_color(120, 120, 120)
-            self.cell(0, 6, T(f"{PDF_BRAND}  |  Page {self.page_no()}"), align="C")
-
-    pdf = PDF(format="A4")
-    pdf.set_margins(15, 15, 15)
-    pdf.set_auto_page_break(True, margin=18)
-    if not core:
-        pdf.add_font(fam, "", reg)
-        pdf.add_font(fam, "B", bold)
-        try:
-            pdf.set_text_shaping(True)
-            shaping = True
-        except Exception:
-            log.warning("text shaping unavailable (uharfbuzz missing?)")
-    if not core and not shaping and any("\u0900" <= ch <= "\u097f" for x in quiz["questions"] for ch in x["q"]):
-        raise RuntimeError("Hindi shaping engine (uharfbuzz) install nahi hai — requirements.txt me uharfbuzz zaroori hai.")
-    pdf.add_page()
-    pdf.set_fill_color(37, 99, 235)
-    pdf.set_text_color(255, 255, 255)
-    pdf.set_font(fam, "B", 18)
-    pdf.multi_cell(0, 11, T(quiz["title"]), fill=True, align="C", new_x="LMARGIN", new_y="NEXT")
-    pdf.set_font(fam, "", 10)
-    meta = f"{len(quiz['questions'])} questions  |  {quiz.get('timer', 30)}s per question  |  Negative: {quiz.get('negative', 0):g}  |  ID: {quiz['_id']}"
-    pdf.multi_cell(0, 8, T(meta), fill=True, align="C", new_x="LMARGIN", new_y="NEXT")
-    pdf.ln(6)
-    for n, q in enumerate(quiz["questions"], 1):
-        if pdf.will_page_break(45):
-            pdf.add_page()
-        pdf.set_text_color(37, 99, 235)
-        pdf.set_font(fam, "B", 11)
-        pdf.cell(14, 6, T(f"Q{n}."), new_x="RIGHT", new_y="TOP")
-        pdf.set_text_color(15, 23, 42)
-        pdf.multi_cell(pdf.epw - 14, 6, T(q["q"]), new_x="LMARGIN", new_y="NEXT")
-        pdf.ln(1)
-        pdf.set_font(fam, "", 10.5)
-        for k, o in enumerate(q["options"]):
-            ok = mode == "ans" and k == q["answer"]
-            pdf.set_x(pdf.l_margin + 8)
-            if ok:
-                pdf.set_fill_color(209, 250, 229)
-            pdf.multi_cell(pdf.epw - 8, 6, T(f"{LETTERS[k]})  {o}"), fill=ok, new_x="LMARGIN", new_y="NEXT")
-        if mode == "ans":
-            pdf.set_font(fam, "B", 10)
-            pdf.set_text_color(22, 101, 52)
-            pdf.set_x(pdf.l_margin + 8)
-            pdf.cell(0, 6, T(f"Answer: {LETTERS[q['answer']]}"), new_x="LMARGIN", new_y="NEXT")
-            if q.get("exp"):
-                pdf.set_font(fam, "", 9.5)
-                pdf.set_text_color(71, 85, 105)
-                pdf.set_fill_color(241, 245, 249)
-                pdf.set_x(pdf.l_margin + 8)
-                pdf.multi_cell(pdf.epw - 8, 5.5, T("Explanation: " + q["exp"]), fill=True, new_x="LMARGIN", new_y="NEXT")
-        pdf.ln(2)
-        pdf.set_draw_color(226, 232, 240)
-        pdf.line(pdf.l_margin, pdf.get_y(), pdf.l_margin + pdf.epw, pdf.get_y())
-        pdf.ln(4)
-    if mode == "key":
-        pdf.add_page()
-        pdf.set_font(fam, "B", 15)
-        pdf.set_text_color(37, 99, 235)
-        pdf.cell(0, 10, "Answer Key", new_x="LMARGIN", new_y="NEXT")
-        pdf.set_font(fam, "", 10)
-        pdf.set_text_color(15, 23, 42)
-        w = pdf.epw / 8
-        for n, q in enumerate(quiz["questions"], 1):
-            if pdf.will_page_break(9):
-                pdf.add_page()
-            last = n % 8 == 0 or n == len(quiz["questions"])
-            pdf.cell(w, 8, T(f"{n}-{LETTERS[q['answer']]}"), border=1, align="C",
-                     new_x="LMARGIN" if last else "RIGHT", new_y="NEXT" if last else "TOP")
-    return bytes(pdf.output())
-
-
-async def send_pdf(bot, chat_id, quiz, mode):
-    note = await bot.send_message(chat_id, "⏳ PDF ban rahi hai…")
-    try:
-        reg, bold, deva = await pdf_fonts()
-        text = quiz["title"] + " ".join(x["q"] + " ".join(x["options"]) + x.get("exp", "") for x in quiz["questions"])
-        if re.search(r"[\u0900-\u097F]", text) and not deva:
-            raise RuntimeError("Hindi font nahi mila. Repo me fonts/NotoSansDevanagari-Regular.ttf aur -Bold.ttf daal dein.")
-        data = await asyncio.to_thread(build_pdf, quiz, mode, reg, bold)
-        safe = re.sub(r"[^\w\-]+", "_", quiz["title"], flags=re.U).strip("_")[:40] or quiz["_id"]
-        await bot.send_document(chat_id, io.BytesIO(data), filename=f"{safe}.pdf",
-                                caption=f"📄 <b>{esc(trunc(quiz['title'], 100))}</b>\n<blockquote>{len(quiz['questions'])} questions • {PDF_MODES[mode]}</blockquote>")
-        await note.delete()
-    except ImportError:
-        await note.edit_text("❌ <code>fpdf2</code> / <code>uharfbuzz</code> install nahi hain — requirements.txt se redeploy karein.")
-    except Exception as e:
-        log.exception("pdf failed")
-        await note.edit_text("❌ " + esc(trunc(e, 350)))
-
-
-@cmd("pdf")
-async def pdf_cmd(update, context):
-    quiz = await get_quiz(context.args[0]) if context.args else None
-    if not quiz:
-        return await say(update, "📄 <b>Quiz → PDF</b>\n<blockquote>/pdf quiz_id [ans|paper|key]</blockquote>")
-    uid = update.effective_user.id
-    if quiz["owner"] != uid and uid != OWNER_ID:
-        return await say(update, "🔒 Sirf quiz creator PDF bana sakta hai.")
-    if len(context.args) > 1 and context.args[1].lower() in PDF_MODES:
-        return await send_pdf(context.bot, update.effective_chat.id, quiz, context.args[1].lower())
-    await say(update, f"📄 <b>{esc(quiz['title'])}</b>\nPDF ka type chunein:",
-              reply_markup=Kb([[Btn(l, callback_data=f"pdf:{k}:{quiz['_id']}")] for k, l in PDF_MODES.items()]))
-
-
-@cb(r"^pdf:")
-async def pdf_callback(update, context):
-    q = update.callback_query
-    _, mode, qid = q.data.split(":")
-    quiz = await owned_quiz(q, qid)
-    if quiz and mode in PDF_MODES:
-        await q.answer()
-        await send_pdf(context.bot, q.message.chat.id, quiz, mode)
-
-
-# ───────────────────────────── not-ported stubs ─────────────────────────────
-async def not_ported(update, context):
-    name = (update.effective_message.text or "/").split()[0].split("@")[0]
-    await say(update, f"🚧 <code>{esc(name)}</code> is PTB port me abhi shamil nahi hai.")
-
-
-HANDLERS.append(CommandHandler(["testseries", "ppt", "video", "book", "stickynotes", "hw", "nlmmap",
-                                "clone", "upload", "migrate"], not_ported))
-
-
-# ───────────────────────────── owner / admin ─────────────────────────────
-@cmd("top")
-@owner_only
-async def top_cmd(update, context):
-    cnt = Counter(q["owner"] for q in await quizzes.find())
-    lines = []
-    for n, (uid, c) in enumerate(cnt.most_common(10), 1):
-        u = await users.get(uid)
-        lines.append(f"{n}. {esc((u or {}).get('name', uid))} (<code>{uid}</code>) — {c}")
-    await say(update, "🏅 <b>Top creators</b>\n" + ("\n".join(lines) or "—"))
-
-
-@cmd("best")
-@owner_only
-async def best_cmd(update, context):
-    rows = sorted(await quizzes.find(), key=lambda q: -q.get("attempts", 0))[:25]
-    await say(update, "🔥 <b>Most attempted</b>\n" + "\n".join(f"{n}. {esc(trunc(q['title'], 35))} — {q.get('attempts', 0)} (<code>{q['_id']}</code>)" for n, q in enumerate(rows, 1)))
-
-
-@cmd("status")
-@owner_only
-async def status_cmd(update, context):
-    counts = {c.name: await c.count() for c in (quizzes, users, groups, attempts, schedules, premium, banned)}
-    await say(update, "🖥 <b>Status</b>\n" + "\n".join(f"• {k}: {v}" for k, v in counts.items()) +
-              f"\n• running sessions: {len(SESSIONS)}\n• storage: {'MongoDB' if _mongo is not None else 'JSON files'}")
-
-
-def bar(p):
-    n = round(p / 10)
-    return "█" * n + "░" * (10 - n)
-
-
-@cmd("ping")
-@owner_only
-async def ping_cmd(update, context):
-    t = time.perf_counter()
-    await context.bot.get_me()
-    tg = (time.perf_counter() - t) * 1000
-    db = 0.0
-    if _mongo_client is not None:
-        t = time.perf_counter()
-        await _mongo_client.admin.command("ping")
-        db = (time.perf_counter() - t) * 1000
-    cpu = await asyncio.to_thread(psutil.cpu_percent, 0.3)
-    vm = psutil.virtual_memory()
-    rss = psutil.Process().memory_info().rss / 1048576
-    up = int(time.time() - START_TS)
-    await say(update, f"🏓 <b>Pong</b>\nCPU {bar(cpu)} {cpu:.0f}%\nRAM {bar(vm.percent)} {vm.percent:.0f}% (bot {rss:.0f} MB)\n"
-                      f"Telegram: {tg:.0f} ms\nDB: {db:.0f} ms\nUptime: {up // 86400}d {up % 86400 // 3600}h {up % 3600 // 60}m")
-
-
-@cmd("backup")
-@owner_only
-async def backup_cmd(update, context):
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
-        for c in ALL_COLS:
-            z.writestr(f"{c.name}.json", json.dumps(await c.find(), ensure_ascii=False, default=str))
-    buf.seek(0)
-    await update.effective_message.reply_document(buf, filename=f"backup_{datetime.now(IST):%Y%m%d_%H%M}.zip")
-
-
-@cmd("restore")
-@owner_only
-async def restore_cmd(update, context):
-    src = update.effective_message.reply_to_message
-    if not src or not src.document:
-        return await say(update, "Backup zip par reply karke /restore bhejein.")
-    data = bytes(await (await src.document.get_file()).download_as_bytearray())
-    by_name, total = {c.name: c for c in ALL_COLS}, 0
-    with zipfile.ZipFile(io.BytesIO(data)) as z:
-        for name in z.namelist():
-            col = by_name.get(name.removesuffix(".json"))
-            if not col:
-                continue
-            for d in json.loads(z.read(name)):
-                await col.put(d["_id"], {k: v for k, v in d.items() if k != "_id"})
-                total += 1
-    await say(update, f"✅ {total} documents restore hue.")
-
-
-@cmd("addauth")
-@owner_only
-async def addauth_cmd(update, context):
-    if not context.args or not context.args[0].lstrip("-").isdigit():
-        return await say(update, "Usage: <code>/addauth user_id</code>")
-    await premium.put(int(context.args[0]), {"ts": now()})
-    await say(update, "✅ Premium diya.")
-
-
-@cmd("rmauth")
-@owner_only
-async def rmauth_cmd(update, context):
-    if context.args and context.args[0].isdigit():
-        await premium.delete(int(context.args[0]))
-        await say(update, "✅ Premium hata diya.")
-
-
-@cmd("ban")
-@owner_only
-async def ban_cmd(update, context):
-    if not context.args or not context.args[0].isdigit():
-        return await say(update, "Usage: <code>/ban uid [reason]</code>")
-    uid = int(context.args[0])
-    await banned.put(uid, {"reason": " ".join(context.args[1:]), "ts": now()})
-    BANNED.add(uid)
-    await say(update, f"🚫 {uid} banned.")
-
-
-@cmd("unban")
-@owner_only
-async def unban_cmd(update, context):
-    if context.args and context.args[0].isdigit():
-        await banned.delete(int(context.args[0]))
-        BANNED.discard(int(context.args[0]))
-        await say(update, "✅ Unbanned.")
-
-
-@cmd("deleteall")
-@owner_only
-async def deleteall_cmd(update, context):
-    if not context.args or not context.args[0].isdigit():
-        return await say(update, "Usage: <code>/deleteall user_id</code>")
-    n = await quizzes.delete_many({"owner": int(context.args[0])})
-    await say(update, f"🗑 {n} quizzes delete hui.")
-
-
-@cmd("broadcast")
-@owner_only
-async def broadcast_cmd(update, context):
-    src = update.effective_message.reply_to_message
-    text = " ".join(context.args)
-    if not src and not text:
-        return await say(update, "Usage: <code>/broadcast message</code> ya kisi message par reply karein.")
-    status = await say(update, "📣 Broadcast shuru…")
-
-    async def run():
-        ok = bad = 0
-        for u in await users.find():
-            try:
-                if src:
-                    await src.copy(u["_id"])
-                else:
-                    await context.bot.send_message(u["_id"], text, parse_mode=None)
-                ok += 1
-            except RetryAfter as e:
-                await asyncio.sleep(e.retry_after + 1)
-            except TelegramError:
-                bad += 1
-            await asyncio.sleep(0.05)
-        await status.edit_text(f"📣 Done. ✅ {ok} • ❌ {bad}")
-    context.application.create_task(run())
-
-
-async def trash_view():
-    rows = sorted(await quizzes.find(), key=lambda q: -len(q["questions"]))[:10]
-    kb = [[Btn(f"🗑 {trunc(q['title'], 22)} ({len(q['questions'])}Q)", callback_data=f"trash_del:{q['_id']}")] for q in rows]
-    kb.append([Btn("🔄 Refresh", callback_data="trash_refresh")])
-    return "🗑 <b>Trash candidates</b> (most questions)", Kb(kb)
-
-
-@cmd("trash")
-@owner_only
-async def trash_cmd(update, context):
-    t, kb = await trash_view()
-    await say(update, t, reply_markup=kb)
-
-
-@cb(r"^trash_(del:|refresh)")
-async def trash_cb(update, context):
-    q = update.callback_query
-    if q.from_user.id != OWNER_ID:
-        return await q.answer()
-    if q.data.startswith("trash_del:"):
-        await quizzes.delete(q.data.split(":")[1])
-        await q.answer("Deleted")
-    else:
-        await q.answer("Refreshed")
-    t, kb = await trash_view()
-    await q.edit_message_text(t, reply_markup=kb)
-
-
-# ───────────────────────────── inline queries ─────────────────────────────
-async def inline_cb(update, context):
-    iq = update.inline_query
-    q, bu, res = iq.query.strip(), context.bot.username, []
-    if q.lower().startswith("solve "):
-        question = q[6:].strip()
-        if question:
-            tok = secrets.token_hex(6)
-            INLINE_SOLVE[tok] = (question, time.time(), iq.from_user.id)
-            for k in [k for k, v in INLINE_SOLVE.items() if time.time() - v[1] > INLINE_TTL]:
-                INLINE_SOLVE.pop(k, None)
-            res.append(InlineQueryResultArticle(
-                id=tok, title="✨ Solve with Gemini", description=trunc(question, 80),
-                input_message_content=InputTextMessageContent(f"❓ {esc(question)}"),
-                reply_markup=Kb([[Btn("✨ Solve with Gemini", callback_data=f"solve:inline:{tok}")]])))
-    else:
-        found = []
-        if re.fullmatch(r"[a-z0-9]{6,12}", q.lower()):
-            quiz = await get_quiz(q)
-            found = [quiz] if quiz else []
-        elif not q:
-            found = await quizzes.find({"owner": iq.from_user.id}, sort=("created", -1), limit=10)
-        for quiz in found:
-            res.append(InlineQueryResultArticle(
-                id=quiz["_id"], title=quiz["title"], description=f"{len(quiz['questions'])} questions • {quiz.get('timer', 30)}s",
-                input_message_content=InputTextMessageContent(quiz_card(quiz)), reply_markup=card_kb(quiz["_id"], bu)))
-    await iq.answer(res, cache_time=5, is_personal=True)
-
-
-# ───────────────────────────── chat member tracking ─────────────────────────────
-async def my_chat_member_cb(update, context):
-    ev = update.my_chat_member
-    chat = ev.chat
-    if chat.type not in (ChatType.GROUP, ChatType.SUPERGROUP):
-        return
-    old, new = ev.old_chat_member.status, ev.new_chat_member.status
-    gone = {"left", "kicked"}
-    if new in gone:
-        await groups.delete(chat.id)
-        return await cleanup_group_quiz_sessions(context, chat.id)
-    if old in gone and new in ("member", "administrator"):
-        is_new = await groups.get(chat.id) is None
-        try:
-            count = await context.bot.get_chat_member_count(chat.id)
-        except TelegramError:
-            count = 0
-        link = ("@" + chat.username) if chat.username else "N/A"
-        if link == "N/A":
-            try:
-                link = await context.bot.export_chat_invite_link(chat.id)
-            except TelegramError:
-                pass
-        await groups.put(chat.id, {"title": chat.title, "type": chat.type, "added_by": ev.from_user.id, "members": count, "ts": now()})
-        if is_new and OWNER_ID:
-            await context.bot.send_message(OWNER_ID, f"➕ <b>Bot added to a group</b>\n📛 {esc(chat.title)}\n🆔 <code>{chat.id}</code> ({chat.type})\n"
-                                                      f"🔗 {esc(link)}\n👤 {esc(uname(ev.from_user))} (<code>{ev.from_user.id}</code>)\n👥 {compact(count)} members")
-
-
-# ───────────────────────────── gate / errors / boot ─────────────────────────────
-async def ban_gate(update, context):
-    u = update.effective_user
-    if not u:
-        return
-    if u.id in BANNED and u.id != OWNER_ID:
-        if update.callback_query:
-            await update.callback_query.answer("🚫 Aap banned hain.", show_alert=True)
-        elif update.effective_message and update.effective_chat.type == ChatType.PRIVATE:
-            await update.effective_message.reply_text("🚫 Aap is bot se banned hain.")
-        raise ApplicationHandlerStop
-    chat = update.effective_chat
-    if chat and chat.type == ChatType.PRIVATE and u.id not in SEEN and not u.is_bot:
-        SEEN.add(u.id)
-        try:
-            await users.put(u.id, {"name": uname(u), "username": u.username, "ts": now()})
-        except Exception:
-            SEEN.discard(u.id)
-            log.exception("user save failed")
-
-
-async def on_error(update, context):
-    log.error("handler error", exc_info=context.error)
-
-
-async def keepalive(context):
-    try:
-        async with httpx.AsyncClient(timeout=15) as c:
-            await c.get(BASE_URL)
-    except Exception:
-        pass
-
-
-USER_CMDS = [("start", "Home menu"), ("create", "Naya quiz banayein"), ("myquizzes", "Meri quizzes"), ("manage", "Quizzes manage"),
-             ("edit", "Quiz edit"), ("take", "DM me quiz khelein"), ("post", "Quiz card"), ("leaderboard", "Leaderboard"),
-             ("aiquiz", "AI quiz"), ("aitxt", "AI txt quiz"), ("solve", "Question solve"), ("search", "Web search"),
-             ("summary", "Topic summary"), ("mistakes", "Galtiyan revise"), ("weakness", "Weakness analysis"),
-             ("html", "HTML quiz export"), ("pdf", "Quiz ka PDF"), ("yt2notes", "YouTube se notes"), ("help", "Help"), ("cancel", "Cancel")]
-GROUP_CMDS = [("start", "Quiz start (/start id)"), ("pause", "Quiz pause"), ("resume", "Quiz resume"), ("fast", "Timer kam"),
-              ("slow", "Timer zyada"), ("midresult", "Mid results on/off"), ("schedule", "Quiz schedule"),
-              ("listschedule", "Schedules"), ("rmschedule", "Schedule hatayein"), ("finish", "Quiz band + result"),
-              ("leaderboard", "Leaderboard"), ("help", "Help")]
-OWNER_CMDS = USER_CMDS + [("top", "Top creators"), ("best", "Top quizzes"), ("status", "Status"), ("ping", "Ping"),
-                          ("backup", "Backup"), ("restore", "Restore"), ("addauth", "Premium add"), ("rmauth", "Premium remove"),
-                          ("ban", "Ban"), ("unban", "Unban"), ("deleteall", "Delete user quizzes"), ("broadcast", "Broadcast"),
-                          ("trash", "Trash")]
-
-
-async def post_init(app):
-    for d in await banned.find():
-        BANNED.add(d["_id"])
-    for d in await schedules.find():
-        if d["when"] > now():
-            app.job_queue.run_once(run_scheduled, datetime.fromtimestamp(d["when"], timezone.utc), data=d["_id"], name=f"sched:{d['_id']}")
-        else:
-            await schedules.delete(d["_id"])
-    try:
-        await app.bot.set_my_commands([BotCommand(c, d) for c, d in USER_CMDS])
-        await app.bot.set_my_commands([BotCommand(c, d) for c, d in GROUP_CMDS], scope=BotCommandScopeAllGroupChats())
-        if OWNER_ID:
-            await app.bot.set_my_commands([BotCommand(c, d) for c, d in OWNER_CMDS], scope=BotCommandScopeChat(OWNER_ID))
-    except TelegramError:
-        log.exception("set_my_commands failed")
-    if BASE_URL and KEEPALIVE:
-        app.job_queue.run_repeating(keepalive, interval=600, first=120)
-
-
-def main():
-    app = (ApplicationBuilder().token(BOT_TOKEN)
-           .defaults(Defaults(parse_mode=ParseMode.HTML, link_preview_options=LinkPreviewOptions(is_disabled=True)))
-           .concurrent_updates(True).post_init(post_init).build())
-    app.add_handler(TypeHandler(Update, ban_gate), group=-1)
-    for h in HANDLERS:
-        app.add_handler(h)
-    app.add_handler(PollAnswerHandler(poll_answer_cb))
-    app.add_handler(InlineQueryHandler(inline_cb))
-    app.add_handler(ChatMemberHandler(my_chat_member_cb, ChatMemberHandler.MY_CHAT_MEMBER))
-    app.add_handler(MessageHandler((filters.TEXT | filters.POLL | filters.Document.ALL) & ~filters.COMMAND, flow_router))
-    app.add_error_handler(on_error)
-    if BASE_URL:
-        path = hashlib.sha256(("path" + BOT_TOKEN).encode()).hexdigest()[:40]
-        secret = hashlib.sha256(("secret" + BOT_TOKEN).encode()).hexdigest()[:40]
-        log.info("webhook mode on port %s", PORT)
-        app.run_webhook(listen="0.0.0.0", port=PORT, url_path=path, webhook_url=f"{BASE_URL}/{path}",
-                        secret_token=secret, allowed_updates=Update.ALL_TYPES, drop_pending_updates=True)
-    else:
-        log.info("polling mode")
-        app.run_polling(allowed_updates=Update.ALL_TYPES, drop_pending_updates=True)
-
-
-if __name__ == "__main__":
-    main()
+        def header(self):
+            wm = T(trunc(brand.upper(), 28))
+            size = 54
+            self.set_font(fam, "B", size)
+            w = self.get_string_width(wm)
+            if w > 150:
+                size = max(20, int(size * 150 / w))
+                self.set_font(fam, "B", size)
+                w = self.get_string_width(wm)
+            with self.rotation(45, 105, 150):
+                self.set_text_color(229, 231, 235)
+                self.text(105 - w / 2, 150, wm)
+            self.set_draw_color(243, 244, 246)
+            self.set_line_width(0.3)
+            self.line(104.5, 22, 104.5, y_max)
+            self.set_font(fam, "B", 8.5)
+            self.set_text_color(*acc)
