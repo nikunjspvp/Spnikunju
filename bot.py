@@ -3854,6 +3854,7 @@ def _opts_of(d):
 def _norm_item(d):
     if not isinstance(d, dict):
         return None
+    d = hindi_variant(d)
     opts = _opts_of(d)
     q = next((d[k] for k in _QK if isinstance(d.get(k), (str, int)) and str(d.get(k)).strip()), None)
     if not opts or q is None:
@@ -3910,7 +3911,7 @@ def json_to_qs(obj):
         items = [x for x in (_norm_item(d) for d in lst) if x]
         if len(items) >= max(2, int(len(lst) * 0.6)):
             qs = _items_to_qs(items)
-            if len(qs) > len(best):
+            if (hi_count(qs), len(qs)) > (hi_count(best), len(best)):
                 best = qs
     return best
 
@@ -4031,6 +4032,44 @@ async def gemini_extract_qs(uid, parts):
 
 _DEVA = re.compile(r"[\u0900-\u097F]")
 _LATIN = re.compile(r"[A-Za-z]")
+_EN_PAREN = re.compile(r"\s*[\(\[](?![^)\]]*[\u0900-\u097F])[^)\]]*[A-Za-z]{3,}[^)\]]*[\)\]]")
+_SPLIT = re.compile(r"\s*(?:\n+|\s//\s|\s/\s|\s\|\s)\s*")
+_HI_DICT_KEYS = ("hi", "hin", "hindi", "Hindi", "HI", "hi_IN", "hi-IN")
+_HI_SUFFIX = re.compile(r"(.+?)(?:_hi|_hin|_hindi|Hi|Hindi)$")
+_HI_PREFIX = re.compile(r"(?:hi_|hin_|hindi_)(.+)$")
+
+
+def hindi_only(t):
+    """Bilingual text me se English hissa hatata hai (alag line, '/', '|' ya (English) bracket)."""
+    if not isinstance(t, str) or not _DEVA.search(t) or not _LATIN.search(t):
+        return t
+    t2 = _EN_PAREN.sub("", t)
+    keep = [x for x in _SPLIT.split(t2) if _DEVA.search(x)]
+    return (" ".join(keep).strip() or t2.strip() or t)
+
+
+def hindi_clean(q):
+    return {**q, "q": hindi_only(q.get("q", "")), "options": [hindi_only(o) for o in q.get("options", [])],
+            "exp": hindi_only(q.get("exp", ""))}
+
+
+def hindi_variant(d):
+    """Item me Hindi version (nested 'hi': {...} ya q_hi / hindi_q jaise keys) ho to wahi use karo."""
+    for k in _HI_DICT_KEYS:
+        if isinstance(d.get(k), dict):
+            return {**d, **d[k]}
+    out = dict(d)
+    for k, v in d.items():
+        if v in (None, "", [], {}):
+            continue
+        m = _HI_SUFFIX.fullmatch(k) or _HI_PREFIX.fullmatch(k)
+        if m and not k.lower() in ("hi", "hin", "hindi"):
+            out[m.group(1)] = v
+    return out
+
+
+def hi_count(qs):
+    return sum(1 for q in qs if is_hindi_q(hindi_clean(q)))
 
 
 def is_hindi_q(q, min_ratio=0.4):
@@ -4043,6 +4082,7 @@ def is_hindi_q(q, min_ratio=0.4):
 async def qs_from_url(uid, url):
     """Sirf Hindi questions return karta hai. Returns (title, questions, source, skipped_non_hindi)."""
     title, qs, src = await _qs_from_url_raw(uid, url)
+    qs = [hindi_clean(q) for q in qs]
     hi = [q for q in qs if is_hindi_q(q)]
     return title, hi, src, len(qs) - len(hi)
 
