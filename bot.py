@@ -312,8 +312,8 @@ async def _gemini_raw(uid, prompt=None, *, parts=None, system=None, json_mode=Fa
         raise RuntimeError("Gemini API key nahi mili. Private chat me /setaikey <key> bhejein "
                            "(free key: aistudio.google.com/apikey).")
     payload = {"contents": [{"role": "user", "parts": parts or [{"text": prompt}]}]}
-    if system:
-        payload["systemInstruction"] = {"parts": [{"text": system}]}
+    NOTEX = "Never use LaTeX or $ math delimiters. Write math in plain text with unicode symbols (×, ÷, ², √, °, ½, π) and fractions as a/b."
+    payload["systemInstruction"] = {"parts": [{"text": (system + "\n\n" + NOTEX) if system else NOTEX}]}
     gc = {}
     if json_mode:
         gc["responseMimeType"] = "application/json"
@@ -385,9 +385,11 @@ def latex_to_text(s):
     s = re.sub(r"\$\$?", "", s)
     s = re.sub(r"\\(?:left|right|big|Big|displaystyle|,|;|:|!|quad|qquad)", " ", s)
     s = _MIXED_RE.sub(lambda m: m.group(1) + _VULG.get((m.group(2), m.group(3)), f" {m.group(2)}/{m.group(3)}"), s)
+    def _pw(x):
+        x = x.strip()
+        return x if re.fullmatch(r"[\w.]+", x) else f"({x})"
     for _ in range(4):
-        s = _FRAC_RE.sub(lambda m: _VULG.get((m.group(1).strip(), m.group(2).strip()),
-                                             f"({m.group(1)})/({m.group(2)})" if re.search(r"[^\w.]", m.group(1) + m.group(2)) else f"{m.group(1)}/{m.group(2)}"), s)
+        s = _FRAC_RE.sub(lambda m: _VULG.get((m.group(1).strip(), m.group(2).strip()), f"{_pw(m.group(1))}/{_pw(m.group(2))}"), s)
     s = re.sub(r"\\sqrt\s*\{([^{}]*)\}", lambda m: "√" + (m.group(1) if re.fullmatch(r"\w+", m.group(1)) else f"({m.group(1)})"), s)
     s = re.sub(r"\\sqrt\s*(\w)", r"√\1", s)
     s = re.sub(r"\\(?:text|mathrm|mathbf|textbf|mathit|operatorname)\s*\{([^{}]*)\}", r"\1", s)
@@ -400,6 +402,20 @@ def latex_to_text(s):
     s = s.replace("\\%", "%").replace("\\", "")
     s = re.sub(r"\{([^{}]*)\}", r"\1", s)
     return re.sub(r"[ \t]{2,}", " ", s).strip()
+
+
+_MATH_MARK = re.compile(r"\$\$|\$[^$\n]+\$|\\[A-Za-z]+|\^\{")
+
+
+def fix_math(text):
+    """Clean LaTeX in AI replies (outside ``` code fences) so Telegram shows readable text."""
+    parts = re.split(r"(```.*?```)", str(text), flags=re.S)
+    for i in range(0, len(parts), 2):
+        seg = parts[i]
+        if _MATH_MARK.search(seg):
+            lead, trail = seg[:len(seg) - len(seg.lstrip())], seg[len(seg.rstrip()):]
+            parts[i] = lead + latex_to_text(seg) + trail
+    return "".join(parts)
 
 
 def clean_quiz(quiz):
@@ -816,42 +832,45 @@ async def poll_answer_cb(update, context):
 
 # ───────────────────────────── /start, help, menu ─────────────────────────────
 def home_kb(bu):
-    return Kb([[Btn("🧩 Create Quiz", callback_data="sm:create"), Btn("🤖 AI Studio", callback_data="sm:studio")],
-               [Btn("🎨 Visual Notes", callback_data="sm:visual"), Btn("⚡ Group Arena", callback_data="sm:arena")],
-               [Btn("📚 My Quizzes", callback_data="sm:myquizzes"), Btn("📖 Features Tour", callback_data="sm:tour")],
-               [Btn("➕ Add to Group", url=f"https://t.me/{bu}?startgroup=true"), Btn("❓ Help & Commands", callback_data="sm:help")]])
+    return Kb([[Btn("🪷 क्विज़ बनाएँ", callback_data="sm:create"), Btn("🪔 AI स्टूडियो", callback_data="sm:studio")],
+               [Btn("📿 विज़ुअल नोट्स", callback_data="sm:visual"), Btn("🕉 ग्रुप अरेना", callback_data="sm:arena")],
+               [Btn("📚 मेरी क्विज़", callback_data="sm:myquizzes"), Btn("📖 फ़ीचर यात्रा", callback_data="sm:tour")],
+               [Btn("➕ ग्रुप में जोड़ें", url=f"https://t.me/{bu}?startgroup=true"), Btn("🙏 सहायता", callback_data="sm:help")]])
 
 
 def back_kb():
-    return Kb([[Btn("⬅️ Back to Home", callback_data="sm:home")]])
+    return Kb([[Btn("🪷 मुख्य पृष्ठ", callback_data="sm:home")]])
 
 
 BRAND_NAME = os.getenv("BRAND_NAME", "निकुंज श्रीपदम")
 BRAND_TAGLINE = os.getenv("BRAND_TAGLINE", "श्रीपदम सदा सहायते")
 
 
+DIVIDER = "❀ ━━━━━━ ✦ ━━━━━━ ❀"
+
+
 def welcome_text(name):
-    return (f"🪷 <b>{esc(BRAND_NAME)}</b>\n<i>{esc(BRAND_TAGLINE)}</i>\n▬▬▬▬▬▬▬▬▬▬▬▬▬▬\n\n"
-            f"👋 Hello, <b>{esc(name)}</b>!\nYour next-generation <b>AI-Powered Exam &amp; Quiz Engine</b> on Telegram.\n\n"
-            "<blockquote expandable>⚡ <b>Supercharged Capabilities:</b>\n"
-            "• <b>AI Quiz Forge:</b> Generate tests from topics, PDFs, or images\n"
-            "• <b>Live Battle Arena:</b> Multiplayer group tournaments\n"
-            "• <b>Visual Studio:</b> Sticky notes, handwritten sheets &amp; books\n"
-            "• <b>Smart Solver:</b> Step-by-step solutions powered by Gemini AI\n"
-            "• <b>Export:</b> PDF • PPT • HTML quizzes\n"
-            "• <b>YouTube Notes:</b> Video → notes</blockquote>\n\n"
-            "🚀 <i>Tap any category below to explore tools &amp; shortcuts:</i>")
+    return (f"🕉 <b>॥ {esc(BRAND_TAGLINE)} ॥</b>\n🪷 <b>{esc(BRAND_NAME)}</b>\n{DIVIDER}\n\n"
+            f"🙏 <b>नमस्ते, {esc(name)}!</b>\nज्ञान की साधना में आपका स्वागत है — आपका <b>AI-संचालित क्विज़ और परीक्षा-साथी</b>।\n\n"
+            "<blockquote expandable>🪔 <b>साधना के साधन:</b>\n"
+            "• 🪷 <b>AI क्विज़ निर्माण:</b> टॉपिक, PDF या फ़ोटो से टेस्ट\n"
+            "• 🕉 <b>ग्रुप अरेना:</b> समूह में लाइव प्रतियोगिता\n"
+            "• 📿 <b>विज़ुअल नोट्स:</b> स्टिकी नोट्स, हस्तलिखित पन्ने और किताबें\n"
+            "• 🪔 <b>स्मार्ट सॉल्वर:</b> सवालों के चरणबद्ध हल\n"
+            "• 📄 <b>एक्सपोर्ट:</b> PDF • PPT • HTML क्विज़\n"
+            "• 🎬 <b>YouTube नोट्स:</b> वीडियो से PDF नोट्स</blockquote>\n\n"
+            "🙏 <i>नीचे से कोई भी श्रेणी चुनें:</i>")
 
 
 SECTIONS = {
-    "studio": "🤖 <b>AI Studio</b>\n<blockquote>/aiquiz [topic] — AI quiz\n/aitxt [topic] — text quiz\n/solve — step-by-step solution\n"
+    "studio": "🪔 <b>AI स्टूडियो</b>\n<blockquote>/aiquiz [topic] — AI quiz\n/aitxt [topic] — text quiz\n/solve — step-by-step solution\n"
               "/extq — image/PDF/HTML se questions\n/search — web search\n/summary — topic summary\n/headlines — news\n"
               "/modelpaper exam — model paper\n/yt2notes link — YouTube notes\n/mistakes • /weakness</blockquote>",
-    "visual": "🎨 <b>Visual Notes</b>\n<blockquote>/extq — kisi JPG/PNG/PDF/HTML par reply karke questions nikalein\n"
+    "visual": "📿 <b>विज़ुअल नोट्स</b>\n<blockquote>/extq — kisi JPG/PNG/PDF/HTML par reply karke questions nikalein\n"
               "/html id — offline HTML quiz\n/pdf id — printable PDF\n/ppt id — PowerPoint</blockquote>",
-    "arena": "⚡ <b>Group Arena</b>\n<blockquote>Group me <code>/start id</code> — quiz shuru\n/pause /resume /finish\n/fast [n] /slow [n]\n"
+    "arena": "🕉 <b>ग्रुप अरेना</b>\n<blockquote>Group me <code>/start id</code> — quiz shuru\n/pause /resume /finish\n/fast [n] /slow [n]\n"
              "/midresult on|off\n/schedule id HH:MM (IST)\n/leaderboard id</blockquote>",
-    "tour": "📖 <b>Features Tour</b>\n<blockquote>1️⃣ /create se quiz banayein\n2️⃣ /post id se card share karein\n"
+    "tour": "📖 <b>फ़ीचर यात्रा</b>\n<blockquote>1️⃣ /create se quiz banayein\n2️⃣ /post id se card share karein\n"
             "3️⃣ Group me /start id se live battle\n4️⃣ /leaderboard, /mistakes, /weakness se progress track karein\n"
             "5️⃣ /aiquiz aur /solve se AI help lein</blockquote>",
 }
@@ -2052,11 +2071,13 @@ async def flow_router(update, context):
 def md_to_tg(text):
     """Gemini-style Markdown -> Telegram HTML (bold, italic, code, pre, bullets, links)."""
     blocks = []
+    text = fix_math(text)
 
     def keep(m):
         blocks.append(esc(m.group(1).strip("\n")))
         return f"\x00{len(blocks) - 1}\x00"
     t = re.sub(r"```[\w+-]*\n?(.*?)```", keep, text, flags=re.S)
+    t = re.sub(r"^\s*(?:-{3,}|\*{3,}|_{3,})\s*$", "❀ ━━━━ ✦ ━━━━ ❀", t, flags=re.M)
     t = esc(t)
     t = re.sub(r"`([^`\n]+)`", r"<code>\1</code>", t)
     t = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", t)
@@ -2434,9 +2455,9 @@ async def yt2notes_size_callback(update, context):
 # ───────────────────────────── /pdf ─────────────────────────────
 PDF_BRAND = os.getenv("PDF_BRAND", "निकुंज श्रीपदम")
 PDF_MODES = {"ans": "📕 With answers", "paper": "📝 Paper only", "key": "🔑 Paper + answer key"}
-PDF_THEMES = {"navy": (30, 58, 138), "blue": (37, 99, 235), "green": (22, 163, 74), "orange": (234, 88, 12),
+PDF_THEMES = {"kumkum": (110, 15, 30), "navy": (30, 58, 138), "blue": (37, 99, 235), "green": (22, 163, 74), "orange": (234, 88, 12),
               "purple": (124, 58, 237), "red": (220, 38, 38), "dark": (30, 41, 59)}
-PDF_THEME = os.getenv("PDF_THEME", "navy")
+PDF_THEME = os.getenv("PDF_THEME", "kumkum")
 PDF_LINK = os.getenv("PDF_LINK", "")
 FONT_DIR = os.path.join(DATA_DIR, "fonts")
 _GH = "https://github.com/{r}/raw/main/{p}/{n}-{w}.ttf"
@@ -2505,7 +2526,7 @@ def _render_pdf(quiz, mode, fonts, theme, made_with, total, use_latin):
     from fpdf import FPDF
     reg, bold = fonts.get("reg"), fonts.get("bold")
     core = reg is None
-    acc = PDF_THEMES.get(theme or PDF_THEME, PDF_THEMES["navy"])
+    acc = PDF_THEMES.get(theme or PDF_THEME, PDF_THEMES["kumkum"])
     ink, mut, exp_bg = (17, 24, 39), (107, 114, 128), (239, 246, 255)
     brand = PDF_BRAND
     shaping = False
@@ -3107,7 +3128,7 @@ def build_testseries(quiz, fonts, minutes, neg, marks, brand):
     quiz = clean_quiz(quiz)
     qs = quiz["questions"]
     pdf = new_pdf(fonts)
-    navy, ink = (30, 58, 138), (17, 24, 39)
+    navy, ink = (110, 15, 30), (17, 24, 39)
     # cover
     pdf.add_page()
     pdf.set_fill_color(*navy)
@@ -3271,7 +3292,7 @@ async def wiki_image(query):
 
 def build_book(book, images, fonts, kalam, brand):
     pdf = new_pdf(fonts)
-    navy, ink = (30, 58, 138), (17, 24, 39)
+    navy, ink = (110, 15, 30), (17, 24, 39)
     pdf.add_page()
     pdf.set_fill_color(*navy)
     pdf.rect(0, 0, 210, 297, "F")
